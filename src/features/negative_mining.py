@@ -1,7 +1,7 @@
 import pandas as pd
-import numpy as np
 import logging
 import random
+from collections import Counter, defaultdict
 from tqdm import tqdm
 from rank_bm25 import BM25Okapi
 
@@ -37,13 +37,57 @@ class NegativeMiner:
         self.corpus_texts = list(self.item_text_dict.values())
         
     def build_bm25(self):
-        """BM25 modelini kurar"""
+        """BM25 modelini kurar ve inverted index oluşturur."""
         logging.info("BM25 Tokenizasyonu başlatıldı...")
-        # Basit boşluk (whitespace) tokenizasyonu - Türkçe için daha gelişmiş yapılabilir (örn: nltk)
         tokenized_corpus = [str(doc).lower().split() for doc in self.corpus_texts]
         logging.info("BM25 Modeli oluşturuluyor...")
+        self.tokenized_corpus = tokenized_corpus
         self.bm25 = BM25Okapi(tokenized_corpus)
+
+        logging.info("Inverted index oluşturuluyor...")
+        self.inverted_index: dict[str, set[int]] = defaultdict(set)
+        self.doc_tf: list[Counter] = []
+        for i, doc in enumerate(tokenized_corpus):
+            tf = Counter(doc)
+            self.doc_tf.append(tf)
+            for tok in tf:
+                self.inverted_index[tok].add(i)
         logging.info("BM25 Modeli hazır!")
+
+    def _bm25_score_candidates(self, query_tokens: list[str], candidate_indices: list[int]) -> list[tuple[int, float]]:
+        """Yalnızca aday dokümanlar için BM25 skoru (tüm korpus yerine)."""
+        k1, b = self.bm25.k1, self.bm25.b
+        avgdl = self.bm25.avgdl
+        idf = self.bm25.idf
+        doc_len = self.bm25.doc_len
+        results: list[tuple[int, float]] = []
+
+        for idx in candidate_indices:
+            s = 0.0
+            dl = doc_len[idx]
+            tf_d = self.doc_tf[idx]
+            denom_base = k1 * (1 - b + b * dl / avgdl)
+            for q in query_tokens:
+                if q not in idf:
+                    continue
+                q_freq = tf_d.get(q, 0)
+                if q_freq == 0:
+                    continue
+                s += idf[q] * (q_freq * (k1 + 1)) / (q_freq + denom_base)
+            results.append((idx, s))
+        return results
+
+    def _candidate_indices(self, query_tokens: list[str], max_candidates: int = 25_000) -> list[int]:
+        candidates: set[int] = set()
+        for t in query_tokens:
+            candidates.update(self.inverted_index.get(t, ()))
+
+        if len(candidates) < 500:
+            pool = list(range(len(self.item_ids_list)))
+            candidates.update(random.sample(pool, min(10_000, len(pool))))
+        elif len(candidates) > max_candidates:
+            candidates = set(random.sample(list(candidates), max_candidates))
+        return list(candidates)
         
     def get_hard_negatives(self, query_id, query_text, top_n=50, num_negatives=3):
         """
@@ -51,10 +95,10 @@ class NegativeMiner:
         ancak eğitim setinde pozitif OLMAYAN rastgele n adet ürünü getirir.
         """
         tokenized_query = str(query_text).lower().split()
-        
-        # BM25 Skorlarını al ve en iyi N ürünü getir
-        doc_scores = self.bm25.get_scores(tokenized_query)
-        top_indices = np.argsort(doc_scores)[::-1][:top_n]
+        candidates = self._candidate_indices(tokenized_query)
+        scored = self._bm25_score_candidates(tokenized_query, candidates)
+        scored.sort(key=lambda x: x[1], reverse=True)
+        top_indices = [idx for idx, _ in scored[:top_n]]
         
         hard_negatives = []
         positives_for_query = self.positive_pairs.get(query_id, set())
