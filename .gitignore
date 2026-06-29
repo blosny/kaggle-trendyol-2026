@@ -66,3 +66,8 @@ logs/
 tmp/
 temp/
 scratch/
+
+# Takım İçi Özel (Gizli) Strateji Dökümanları
+literature.md
+roadmap.md
+team_plan.md
