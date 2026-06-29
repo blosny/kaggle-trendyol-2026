@@ -1,0 +1,68 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# Data (büyük dosyalar — git'e ekleme!)
+data/
+*.parquet
+*.feather
+*.pkl
+*.pickle
+*.h5
+*.hdf5
+
+# Submission CSV'leri (büyük olabilir)
+submissions/*.csv
+
+# Model dosyaları
+models/
+*.pt
+*.pth
+*.bin
+*.safetensors
+checkpoints/
+
+# Deney logları (klasörü tut, içindeki ağır dosyaları yoksay)
+experiments/**/*.pkl
+experiments/**/*.bin
+mlruns/
+wandb/
+lightning_logs/
+
+# IDE
+.vscode/
+.idea/
+*.code-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Environment
+.env
+*.env
+config_local.py
+
+# Logs
+*.log
+logs/
+
+# Geçici dosyalar
+tmp/
+temp/
+scratch/
