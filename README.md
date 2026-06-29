@@ -15,6 +15,8 @@
 - [Takım](#takım)
 - [Submission Geçmişi](#submission-geçmişi)
 - [📖 Literatür Özeti](LITERATURE.md)
+- [📚 Kaynakça](docs/KAYNAKCA.md)
+- [👥 Takım Görev Dağılımı](docs/TEAM_PLAN.md)
 - [🗺️ Yol Haritası](ROADMAP.md)
 
 ---
@@ -96,12 +98,12 @@ kaggle-trendyol-2026/
 │   └── utils/                     # Genel yardımcı fonksiyonlar
 │
 ├── submissions/                   # Kaggle'a gönderilen submission CSV'leri
-├── experiments/                   # MLflow / deney takip logları
-├── docs/                          # Raporlar ve sunum materyalleri
+│   └── KAYNAKCA.md                # Referanslar ve kaynakça
 │
 ├── README.md                      # Bu dosya
-├── ROADMAP.md                     # Yol haritası ve görev takibi
-├── LITERATURE.md                  # Makale özetleri ve literatür
+├── roadmap.md                     # Yol haritası ve görev takibi
+├── literature.md                  # Makale özetleri ve literatür
+├── team_plan.md                   # Takım görev dağılımı
 ├── requirements.txt               # Python bağımlılıkları
 └── .gitignore                     # Git ignore kuralları
 ```
@@ -124,6 +126,7 @@ kaggle-trendyol-2026/
 
 | Tarih | Versiyon | Yaklaşım | Public LB | Private LB | Notlar |
 |-------|----------|----------|-----------|------------|--------|
-| — | v0.1 | Baseline | — | — | — |
+| 28.06.2026 | v0.1 | Baseline (Bi-Encoder e5-base, thr=0.85) | 0.23 | — | Threshold çok yüksek seçildi, positive class aşırı düşük kaldı. (5k/3.3M) |
+| 28.06.2026 | v0.2 | Baseline (Bi-Encoder e5-base, thr=0.65) | 0.59 | — | Eşik değeri dağılıma göre düzeltildi. Skor fırladı ancak Cross-Encoder şart. |
 
 ---
