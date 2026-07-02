@@ -15,6 +15,8 @@ warnings.filterwarnings("ignore")
 import os
 import subprocess
 import sys
+import re
+import pandas as pd
 
 subprocess.run(["pip", "install", "-q", "rank-bm25", "pandas", "tqdm"], check=True)
 
@@ -37,9 +39,57 @@ if not os.path.isdir(REPO_DIR):
     subprocess.run(["git", "clone", "--depth", "1", REPO_URL, REPO_DIR], check=True)
 sys.path.insert(0, REPO_DIR)
 
-from src.data.preprocessing import DataPreprocessor
 from src.features.negative_mining import NegativeMiner
-from src.paths import data_path
+
+
+def _fix_gender(row):
+    if str(row.get("gender", "unknown")) == "unknown":
+        title_lower = str(row.get("title", "")).lower()
+        if re.search(r"\b(kadın|kadin|kız|bayan)\b", title_lower):
+            return "kadın"
+        if re.search(r"\b(erkek)\b", title_lower):
+            return "erkek"
+        if re.search(r"\b(unisex)\b", title_lower):
+            return "unisex"
+    return row.get("gender", "unknown")
+
+
+def _fix_age_group(row):
+    if str(row.get("age_group", "unknown")) == "unknown":
+        title_lower = str(row.get("title", "")).lower()
+        if re.search(r"\b(bebek|baby)\b", title_lower):
+            return "bebek"
+        if re.search(r"\b(çocuk|cocuk|kız|erkek çocuk)\b", title_lower):
+            return "çocuk"
+        if re.search(r"\b(yetişkin|yetiskin|kadın|kadin|erkek|bayan)\b", title_lower):
+            return "yetişkin"
+    return row.get("age_group", "unknown")
+
+
+def _create_product_text(row):
+    parts = []
+    brand = str(row.get("brand", "Bilinmeyen Marka"))
+    if brand != "Bilinmeyen Marka":
+        parts.append(brand)
+    parts.append(str(row.get("title", "")))
+    category = str(row.get("category", "unknown")).replace("/", " > ")
+    parts.append(f"[{category}]")
+
+    demo = []
+    gender = str(row.get("gender", "unknown"))
+    age_group = str(row.get("age_group", "unknown"))
+    if gender != "unknown":
+        demo.append(gender)
+    if age_group != "unknown":
+        demo.append(age_group)
+    if demo:
+        parts.append(f"({' - '.join(demo)})")
+
+    attrs = row.get("attributes")
+    if pd.notna(attrs) and str(attrs) != "unknown":
+        parts.append(str(attrs).replace(":,", ":"))
+
+    return " ".join(parts)
 
 for f in ("items.csv", "terms.csv", "training_pairs.csv"):
     p = os.path.join(DATA_DIR, f)
@@ -48,12 +98,26 @@ for f in ("items.csv", "terms.csv", "training_pairs.csv"):
 
 print(f"Negatif ayarı: hard={HARD_NEG_PER_QUERY}, easy={EASY_NEG_PER_QUERY}")
 print("--- ADIM 1: Ön işleme ---")
-pre = DataPreprocessor(data_dir=DATA_DIR)
-pre.load_data()
-pre.preprocess_items()
+items = pd.read_csv(os.path.join(DATA_DIR, "items.csv"))
+terms = pd.read_csv(os.path.join(DATA_DIR, "terms.csv"))
+train_pairs = pd.read_csv(os.path.join(DATA_DIR, "training_pairs.csv"))
+
+if "product_text" not in items.columns:
+    items["brand"] = items["brand"].fillna("Bilinmeyen Marka")
+    if "gender" not in items.columns:
+        items["gender"] = "unknown"
+    if "age_group" not in items.columns:
+        items["age_group"] = "unknown"
+    if "category" not in items.columns:
+        items["category"] = "unknown"
+    if "attributes" not in items.columns:
+        items["attributes"] = "unknown"
+    items["gender"] = items.apply(_fix_gender, axis=1)
+    items["age_group"] = items.apply(_fix_age_group, axis=1)
+    items["product_text"] = items.apply(_create_product_text, axis=1)
 
 print("--- ADIM 2: BM25 + negatif mining ---")
-miner = NegativeMiner(train_pairs=pre.train, terms=pre.terms, items=pre.items)
+miner = NegativeMiner(train_pairs=train_pairs, terms=terms, items=items)
 miner.build_bm25()
 
 print("--- ADIM 3: Dataset oluştur ---")
@@ -62,7 +126,7 @@ df = miner.generate_negative_dataset(
     easy_neg_per_query=EASY_NEG_PER_QUERY,
 )
 
-out = data_path("train_with_negatives.csv")
+out = os.path.join(DATA_DIR, "train_with_negatives.csv")
 df.to_csv(out, index=False)
 
 vc = df["label"].value_counts()

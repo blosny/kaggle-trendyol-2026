@@ -96,7 +96,12 @@ products = test_df['product_text'].astype(str).values
 
 CHUNK_SIZE = 100000
 num_chunks = int(np.ceil(len(test_df) / CHUNK_SIZE))
-all_scores_list = []
+THRESHOLD = 0.5
+total_rows = 0
+positive_rows = 0
+
+if os.path.exists(SUBMISSION_OUT):
+    os.remove(SUBMISSION_OUT)
 
 for i in range(num_chunks):
     start_idx = i * CHUNK_SIZE
@@ -118,23 +123,25 @@ for i in range(num_chunks):
         
         # Sonucu kaydet
         np.save(chunk_file, chunk_scores)
-        
-    all_scores_list.append(chunk_scores)
 
-print("Tum sonuclar birlestiriliyor...")
-all_scores = np.concatenate(all_scores_list)
-
-test_df['score'] = all_scores
+    chunk_predictions = (chunk_scores >= THRESHOLD).astype(int)
+    out_chunk = pd.DataFrame({
+        "id": test_df["id"].iloc[start_idx:end_idx].values,
+        "prediction": chunk_predictions,
+    })
+    out_chunk.to_csv(
+        SUBMISSION_OUT,
+        mode="a",
+        index=False,
+        header=not os.path.exists(SUBMISSION_OUT),
+    )
+    total_rows += len(out_chunk)
+    positive_rows += int(chunk_predictions.sum())
 
 # ── 5. SUBMISSION ────────────────────────────────────────────────────────────
-# Cross-Encoder num_labels=1 ile egitildiginde ciktilar sigmoid uzerinden gelir
-# Gercek bir ikili siniflandirma oldugu icin esik degeri genelde 0.5 secilir.
-THRESHOLD = 0.5
-test_df['prediction'] = (test_df['score'] >= THRESHOLD).astype(int)
-
-print(f"\nTahmin dagilimi (Threshold={THRESHOLD}):\n{test_df['prediction'].value_counts()}")
-
-submission = test_df[['id', 'prediction']]
-submission.to_csv(SUBMISSION_OUT, index=False)
+print(f"\nTahmin dagilimi (Threshold={THRESHOLD}):")
+print(f"label=1: {positive_rows:,}")
+print(f"label=0: {total_rows - positive_rows:,}")
+print(f"toplam: {total_rows:,}")
 print(f"\nBasariyla kaydedildi: {SUBMISSION_OUT}")
 print("Tebrikler! Bu dosyayi indirip Kaggle'a yukleyerek rekora kosabilirsiniz! 🚀")

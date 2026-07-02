@@ -16,7 +16,7 @@ import subprocess
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 
 try:
     import sentence_transformers
@@ -89,40 +89,58 @@ class StaticNegativeMiner:
         self.vectorizer = TfidfVectorizer(lowercase=True)
         self.tfidf_matrix = self.vectorizer.fit_transform(self.corpus_texts)
         
-        logging.info("Tüm benzersiz sorgular için TF-IDF skorları önceden hesaplanıyor...")
+        logging.info("Tüm benzersiz sorgular için TF-IDF en iyi adayları önceden hesaplanıyor...")
         unique_term_ids = list(self.query_dict.keys())
         unique_q_texts = [self.query_dict[qid] for qid in unique_term_ids]
         
         q_matrix = self.vectorizer.transform(unique_q_texts)
         self.query_top_candidates = {}
         
-        batch_size = 1000
-        for i in tqdm(range(0, q_matrix.shape[0], batch_size), desc="TF-IDF Ön Hesaplama"):
-            q_batch = q_matrix[i:i+batch_size]
-            # Seyrek (Sparse) matris çarpımı saniyeler sürer
-            scores = q_batch.dot(self.tfidf_matrix.T).toarray()
-            for j in range(scores.shape[0]):
-                row_scores = scores[j]
-                k = min(50, len(row_scores))
-                # Sadece en yüksek k adedini hızlıca bul
-                top_indices = np.argpartition(row_scores, -k)[-k:]
-                # Kendi içinde sırala
-                top_indices = top_indices[np.argsort(row_scores[top_indices])[::-1]]
-                
-                self.query_top_candidates[unique_term_ids[i+j]] = [self.corpus_ids[idx] for idx in top_indices if row_scores[idx] > 0]
+        for i in tqdm(range(q_matrix.shape[0]), desc="TF-IDF Ön Hesaplama"):
+            score_row = q_matrix.getrow(i).dot(self.tfidf_matrix.T).tocsr()
+            if score_row.nnz == 0:
+                self.query_top_candidates[unique_term_ids[i]] = []
+                continue
+
+            values = score_row.data
+            indices = score_row.indices
+            k = min(50, len(values))
+            top_local = np.argpartition(values, -k)[-k:]
+            top_sorted = top_local[np.argsort(values[top_local])[::-1]]
+            self.query_top_candidates[unique_term_ids[i]] = [
+                self.corpus_ids[indices[idx]]
+                for idx in top_sorted
+                if values[idx] > 0
+            ]
         # ----------------------------------------
 
     def get_katman1_random(self, query_id, positive_iid, n=2):
         pos_top_cat = self.top_category_dict.get(positive_iid, 'unknown')
         positives = self.positive_pairs[query_id]
-        other_categories = [c for c in self.items_by_top_category.keys() if c != pos_top_cat and c != 'unknown']
-        if not other_categories: other_categories = ['unknown']
+        other_categories = [
+            c for c in self.items_by_top_category.keys()
+            if c != pos_top_cat and c != 'unknown' and len(self.items_by_top_category[c]) > 0
+        ]
+        if not other_categories and len(self.items_by_top_category.get('unknown', [])) > 0:
+            other_categories = ['unknown']
             
         negatives = []
-        while len(negatives) < n:
-            cand_iid = random.choice(self.items_by_top_category[random.choice(other_categories)])
+        attempts = 0
+        max_attempts = max(100, n * 50)
+        while len(negatives) < n and attempts < max_attempts:
+            attempts += 1
+            if not other_categories:
+                break
+            pool = self.items_by_top_category[random.choice(other_categories)]
+            if len(pool) == 0:
+                continue
+            cand_iid = random.choice(pool)
             if cand_iid not in positives and cand_iid not in negatives:
                 negatives.append(cand_iid)
+        if len(negatives) < n:
+            fallback_pool = [iid for iid in self.item_ids if iid not in positives and iid not in negatives]
+            if fallback_pool:
+                negatives.extend(random.sample(fallback_pool, min(n - len(negatives), len(fallback_pool))))
         return negatives
 
     def get_katman2_structural(self, query_id, positive_iid, n=2):
@@ -174,7 +192,16 @@ class StaticNegativeMiner:
                     break
         return hard_candidates
 
-    def run_denoising(self, query_id, positive_iid, negative_iids, apply_structural_filter, query_embs_dict, item_embs_dict):
+    def run_denoising(
+        self,
+        query_id,
+        positive_iid,
+        negative_iids,
+        apply_structural_filter,
+        query_embs_dict,
+        item_embs_dict,
+        embedding_model=None
+    ):
         clean_negatives = []
         pos_gender = self.gender_dict.get(positive_iid, 'unknown')
         pos_age = self.age_dict.get(positive_iid, 'unknown')
@@ -193,6 +220,21 @@ class StaticNegativeMiner:
         if query_embs_dict and len(filtered_iids) > 0:
             q_emb = query_embs_dict.get(query_id)
             if q_emb is not None:
+                missing_iids = [nid for nid in filtered_iids if nid not in item_embs_dict]
+                if embedding_model is not None and len(missing_iids) > 0:
+                    texts = ["passage: " + str(self.product_text_dict.get(nid, "")) for nid in missing_iids]
+                    embs = embedding_model.encode(
+                        texts,
+                        batch_size=256,
+                        normalize_embeddings=True,
+                        show_progress_bar=False
+                    )
+                    for nid, emb in zip(missing_iids, embs):
+                        item_embs_dict[nid] = emb.astype('float32')
+                    max_cache_size = 100_000
+                    while len(item_embs_dict) > max_cache_size:
+                        item_embs_dict.popitem(last=False)
+
                 for nid in filtered_iids:
                     n_emb = item_embs_dict.get(nid)
                     if n_emb is not None:
@@ -216,7 +258,8 @@ def main():
     train_pos = pd.read_csv(paths['train_pos'])
     
     query_embs_dict = {}
-    item_embs_dict = {}
+    item_embs_dict = OrderedDict()
+    bootstrap_model = None
     
     try:
         from sentence_transformers import SentenceTransformer
@@ -235,15 +278,7 @@ def main():
             for qid, emb in zip(unique_term_ids, q_embs):
                 query_embs_dict[qid] = emb.astype('float32')
                 
-            print("\n[A100 GPU AKTİF] Tüm Ürünler (962k) Pre-encoding ile Vektörize Ediliyor (Büyük Veri)...")
-            p_texts = ["passage: " + str(p) for p in items_df['product_text']]
-            p_embs = bootstrap_model.encode(p_texts, batch_size=1024, show_progress_bar=True, normalize_embeddings=True)
-            for iid, emb in zip(items_df['item_id'], p_embs):
-                item_embs_dict[iid] = emb.astype('float32')
-                
-            del bootstrap_model
-            torch.cuda.empty_cache()
-            print("Pre-encoding tamamlandı! GPU belleği temizlendi.\n")
+            print("Sorgu embeddingleri hazır. Ürün embeddingleri denoising sırasında parça parça üretilecek.\n")
             
         else:
             print("Uyarı: CUDA yok veya Round 0 modeli bulunamadı. Denoising vektörel filtresi atlanıyor.")
@@ -272,11 +307,19 @@ def main():
         
         # Katman 2 (Structural)
         k2_negs = miner.get_katman2_structural(qid, iid, n=3)
-        k2_clean = miner.run_denoising(qid, iid, k2_negs, apply_structural_filter=False, query_embs_dict=query_embs_dict, item_embs_dict=item_embs_dict)
+        k2_clean = miner.run_denoising(
+            qid, iid, k2_negs, apply_structural_filter=False,
+            query_embs_dict=query_embs_dict, item_embs_dict=item_embs_dict,
+            embedding_model=bootstrap_model
+        )
         
         # Katman 3 (TF-IDF Hard)
         k3_negs = miner.get_katman3_hard(qid, miner.positive_pairs[qid], n=8)
-        k3_clean = miner.run_denoising(qid, iid, k3_negs, apply_structural_filter=True, query_embs_dict=query_embs_dict, item_embs_dict=item_embs_dict)
+        k3_clean = miner.run_denoising(
+            qid, iid, k3_negs, apply_structural_filter=True,
+            query_embs_dict=query_embs_dict, item_embs_dict=item_embs_dict,
+            embedding_model=bootstrap_model
+        )
         
         for neg in k1_negs[:1]:
             dataset_rows.append({
@@ -298,6 +341,13 @@ def main():
             
     final_df = pd.DataFrame(dataset_rows)
     final_df = final_df.sample(frac=1, random_state=42).reset_index(drop=True)
+    if bootstrap_model is not None:
+        del bootstrap_model
+        try:
+            import torch
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
     
     print(f"\nDosya kaydediliyor: {paths['round1_out']}")
     final_df.to_csv(paths['round1_out'], index=False)

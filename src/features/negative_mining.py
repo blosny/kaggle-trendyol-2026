@@ -122,10 +122,18 @@ class NegativeMiner:
         easy_negatives = []
         positives_for_query = self.positive_pairs.get(query_id, set())
         
-        while len(easy_negatives) < num_negatives:
+        attempts = 0
+        max_attempts = max(100, num_negatives * 50)
+        while len(easy_negatives) < num_negatives and attempts < max_attempts:
+            attempts += 1
             candidate_item_id = random.choice(self.item_ids_list)
             if candidate_item_id not in positives_for_query and candidate_item_id not in easy_negatives:
                 easy_negatives.append(candidate_item_id)
+
+        if len(easy_negatives) < num_negatives:
+            fallback = [iid for iid in self.item_ids_list if iid not in positives_for_query and iid not in easy_negatives]
+            if fallback:
+                easy_negatives.extend(random.sample(fallback, min(num_negatives - len(easy_negatives), len(fallback))))
                 
         return easy_negatives
 
