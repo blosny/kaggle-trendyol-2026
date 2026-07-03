@@ -62,13 +62,16 @@ def main():
         
     print(f"Hazırlanan örnek sayısı: {len(train_examples)}")
     
-    batch_size = 32
+    batch_size = 128
     train_dataloader = DataLoader(train_examples, shuffle=True, batch_size=batch_size)
     
     device = "cuda" if torch.cuda.is_available() else "cpu"
     base_model_name = "intfloat/multilingual-e5-base"
     print(f"\nModel yükleniyor: {base_model_name} (Cihaz: {device})")
     model = SentenceTransformer(base_model_name, device=device)
+    
+    # OPTİMİZASYON: Maksimum dizi uzunluğunu sabitleyerek OOM'u önleyelim ve hızı artıralım.
+    model.max_seq_length = 384
     
     # CosineSimilarityLoss, soft-labellara doğrudan uyumludur.
     print("CosineSimilarityLoss (Soft-Label Uyumu) ayarlanıyor...")
@@ -85,7 +88,8 @@ def main():
         train_objectives=[(train_dataloader, train_loss)],
         epochs=num_epochs,
         warmup_steps=warmup_steps,
-        show_progress_bar=True
+        show_progress_bar=True,
+        use_amp=True  # A100 için FP16 (Mixed Precision) aktifleştirme
     )
     
     print(f"\nEğitim tamamlandı! Round 1 modeli kaydediliyor...")

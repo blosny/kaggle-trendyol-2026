@@ -2,16 +2,18 @@
 Kaggle Trendyol 2026 - Adım 7-8 (Round 2): Dinamik Negatif Madenciliği ve Oran Setleri
 Amaç: 'bi_encoder-e5-round1' modelini (ve FAISS GPU) kullanarak vektörel uzaydaki en zor 
 negatifleri bulmaktır.
-- Katman 4: Passage BM25 Hard (Label: 0.1)
+- Katman 4: Passage TF-IDF Hard (Label: 0.1)
 - Katman 5: Dense Hard Negatives (Label: 0.1)
 Üretilen dinamik negatifler ile Round 1 statik negatifleri harmanlanır, 
 Ardından model oranlarına göre (1:1, 1:2, 1:3) final veri setleri dışarı aktarılır.
+*A100 OPTİMİZASYONU: FAISS toplu arama (batch search) ve TF-IDF ön hesaplama kullanır.*
 """
 
 import os
 import sys
-import subprocess
+import random
 import logging
+import subprocess
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
@@ -23,12 +25,12 @@ except ImportError:
     print("faiss-gpu kütüphanesi yükleniyor...")
     subprocess.run(["pip", "install", "-q", "faiss-gpu"], check=True)
     import faiss
-    
+
 try:
-    import rank_bm25
+    from sklearn.feature_extraction.text import TfidfVectorizer
 except ImportError:
-    subprocess.run(["pip", "install", "-q", "rank-bm25"], check=True)
-from rank_bm25 import BM25Okapi
+    subprocess.run(["pip", "install", "-q", "scikit-learn"], check=True)
+    from sklearn.feature_extraction.text import TfidfVectorizer
 
 try:
     import sentence_transformers
@@ -72,14 +74,15 @@ def main():
     # Tüm pozitifleri grupla ki negatif olarak tekrar seçmeyelim
     positive_pairs = defaultdict(set)
     positives_df = round1_df[round1_df['label'] == 1.0]
-    for _, row in positives_df.iterrows():
-        positive_pairs[row['term_id']].add(row['item_id'])
+    for row in positives_df.itertuples(index=False):
+        positive_pairs[row.term_id].add(row.item_id)
         
     product_dict = dict(zip(items_df['item_id'], items_df['product_text']))
     
     print("Model yükleniyor...")
     device = "cuda"
     model = SentenceTransformer(paths['round1_model'], device=device)
+    model.max_seq_length = 384  # OOM'u önlemek için
     
     # ---------------------------------------------------------
     # 1. FAISS DENSE INDEX OLUŞTURMA (Katman 5 için)
@@ -91,7 +94,8 @@ def main():
     # Batch halinde ürünleri vektörize edelim
     import torch
     with torch.no_grad():
-        corpus_embeddings = model.encode(corpus_texts, batch_size=256, show_progress_bar=True, normalize_embeddings=True)
+        with torch.autocast(device_type="cuda"):
+            corpus_embeddings = model.encode(corpus_texts, batch_size=1024, show_progress_bar=True, normalize_embeddings=True)
     
     dim = corpus_embeddings.shape[1]
     # L2 normalize edilmiş embeddinglerde Inner Product = Cosine Similarity
@@ -102,68 +106,91 @@ def main():
     print(f"FAISS İndeksi hazır. Toplam ürün: {gpu_index_flat.ntotal}")
 
     # ---------------------------------------------------------
-    # 2. KATMAN 4 & 5 MADENCİLİĞİ
+    # 2. TF-IDF ILE PASSAGE SEARCH (Katman 4 için)
     # ---------------------------------------------------------
-    print("\nBM25 Index hazırlanıyor (Katman 4 için)...")
-    tokenized_corpus = [str(doc).lower().split() for doc in items_df['product_text']]
-    bm25 = BM25Okapi(tokenized_corpus)
+    print("\n[KATMAN 4] TF-IDF İndeksi oluşturuluyor...")
+    vectorizer = TfidfVectorizer(lowercase=True)
+    tfidf_matrix = vectorizer.fit_transform(items_df['product_text'])
     
-    unique_queries = positives_df[['term_id', 'query']].drop_duplicates()
+    unique_queries = positives_df[['term_id', 'query']].drop_duplicates().reset_index(drop=True)
     
-    print("Dinamik Madencilik (Query bazlı arama) başlatılıyor...")
-    # Performans için sorguları batch yapabiliriz ancak karmaşık madencilik mantığı 
-    # nedeniyle (hem bm25 hem faiss) iteratif yapmak daha güvenli. Colab'da tqdm hızı yüksek olacaktır.
+    print("Tüm benzersiz sorgular için TF-IDF skorları önceden hesaplanıyor...")
+    unique_term_ids = unique_queries['term_id'].tolist()
+    unique_q_texts = unique_queries['query'].astype(str).tolist()
     
+    q_matrix = vectorizer.transform(unique_q_texts)
+    query_top_candidates = {}
+    
+    batch_size = 1000
+    for i in tqdm(range(0, q_matrix.shape[0], batch_size), desc="TF-IDF Ön Hesaplama"):
+        q_batch = q_matrix[i:i+batch_size]
+        scores = q_batch.dot(tfidf_matrix.T).toarray()
+        for j in range(scores.shape[0]):
+            row_scores = scores[j]
+            k = min(50, len(row_scores))
+            top_indices = np.argpartition(row_scores, -k)[-k:]
+            top_indices = top_indices[np.argsort(row_scores[top_indices])[::-1]]
+            query_top_candidates[unique_term_ids[i+j]] = [corpus_ids[idx] for idx in top_indices if row_scores[idx] > 0]
+
+    # ---------------------------------------------------------
+    # 3. DENSE BATCH SEARCH
+    # ---------------------------------------------------------
+    print("\nTüm sorgular tek seferde matris olarak encode ediliyor...")
+    q_texts_e5 = ["query: " + str(q) for q in unique_q_texts]
+    with torch.no_grad():
+        with torch.autocast(device_type="cuda"):
+            query_embeddings = model.encode(q_texts_e5, batch_size=256, show_progress_bar=True, normalize_embeddings=True)
+        
+    print("FAISS GPU üzerinden toplu arama yapılıyor...")
+    D, I = gpu_index_flat.search(query_embeddings.astype('float32'), 50)
+    print("FAISS Toplu Arama tamamlandı!")
+    
+    # ---------------------------------------------------------
+    # 4. DINAMIK NEGATIFLERIN BIRLESTIRILMESI (O(1) LOOP)
+    # ---------------------------------------------------------
+    print("\nDinamik Negatifler süzülüyor...")
     dynamic_negatives = []
     
-    for _, row in tqdm(unique_queries.iterrows(), total=len(unique_queries)):
-        qid = row['term_id']
-        q_text = str(row['query'])
-        q_text_e5 = "query: " + q_text
+    for idx_q, row in tqdm(enumerate(unique_queries.itertuples()), total=len(unique_queries), desc="Sorgu Bazlı Birleştirme"):
+        qid = row.term_id
+        q_text = row.query
         positives = positive_pairs[qid]
         
-        # KATMAN 5: Dense Hard Negatives (FAISS)
-        q_emb = model.encode([q_text_e5], normalize_embeddings=True).astype('float32')
-        D, I = gpu_index_flat.search(q_emb, 50) # En yakın 50 ürünü getir
-        
+        # Dense Hard (FAISS)
         dense_negatives = []
-        for idx, score in zip(I[0], D[0]):
-            cand_iid = corpus_ids[idx]
+        for cand_idx, score in zip(I[idx_q], D[idx_q]):
+            cand_iid = corpus_ids[cand_idx]
             if cand_iid not in positives:
-                # Dense temizlik (Eğer çok aşırı benzerse muhtemelen etiketlenmemiş pozitiftir)
-                if score < 0.95: 
+                if score < 0.95:  # Gizli pozitif koruması
                     dense_negatives.append(cand_iid)
-            if len(dense_negatives) >= 2: break
+            if len(dense_negatives) >= 2:
+                break
                 
-        # KATMAN 4: Passage BM25
-        tokenized_q = q_text.lower().split()
-        cand_scores = bm25.get_scores(tokenized_q)
-        top_bm25_indices = np.argsort(cand_scores)[::-1][:50]
-        
-        bm25_negatives = []
-        for idx in top_bm25_indices:
-            cand_iid = corpus_ids[idx]
+        # TF-IDF Hard
+        tfidf_negatives = []
+        cands_tfidf = query_top_candidates.get(qid, [])
+        for cand_iid in cands_tfidf:
             if cand_iid not in positives and cand_iid not in dense_negatives:
-                bm25_negatives.append(cand_iid)
-            if len(bm25_negatives) >= 2: break
+                tfidf_negatives.append(cand_iid)
+            if len(tfidf_negatives) >= 2:
+                break
                 
-        # Listeye ekle (Label: 0.1)
         for neg in dense_negatives:
             dynamic_negatives.append({
                 'term_id': qid, 'item_id': neg, 'query': q_text, 
                 'product_text': product_dict[neg], 'label': 0.1, 'type': 'k5_dense_hard'
             })
-        for neg in bm25_negatives:
+        for neg in tfidf_negatives:
             dynamic_negatives.append({
                 'term_id': qid, 'item_id': neg, 'query': q_text, 
-                'product_text': product_dict[neg], 'label': 0.1, 'type': 'k4_passage_bm25'
+                'product_text': product_dict[neg], 'label': 0.1, 'type': 'k4_passage_tfidf'
             })
             
     dynamic_df = pd.DataFrame(dynamic_negatives)
     print(f"\nDinamik Negatifler Üretildi: {len(dynamic_df)} adet.")
     
     # ---------------------------------------------------------
-    # 3. VERİ SETLERİNİ BİRLEŞTİRME VE ORANLARA BÖLME
+    # 5. VERİ SETLERİNİ BİRLEŞTİRME VE ORANLARA BÖLME
     # ---------------------------------------------------------
     print("\nRound 1 verileri ile Dinamik Negatifler birleştiriliyor...")
     master_df = pd.concat([round1_df, dynamic_df], ignore_index=True)
@@ -175,8 +202,6 @@ def main():
     print(f"Toplam Havuzdaki Negatif: {len(neg_df)}")
     
     def export_ratio(ratio_n, out_path):
-        # Her pozitif için ratio_n kadar negatif alacağız
-        # Tüm negatif türlerinden dengeli örnekleme yapmaya çalışacağız
         target_neg_count = len(pos_df) * ratio_n
         
         if target_neg_count <= len(neg_df):
