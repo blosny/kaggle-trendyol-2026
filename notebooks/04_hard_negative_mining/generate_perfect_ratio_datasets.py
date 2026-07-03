@@ -1,14 +1,15 @@
 """
-Kaggle Trendyol 2026 - Mükemmel Oranlı ve Sıfır Mükerrer Kayıtlı Veri Seti Üretici
-Amaç: Statik ve dinamik negatifleri birleştirir, mükerrer ve zehirli çiftleri eler.
-Her sorgu için en zor negatiflerden (Dense/Sparse) başlayarak tam 1:1, 1:2 ve 1:3 
-oranlarında benzersiz negatif seçimi yapar. Eksik kalırsa kolay negatiflerle doldurur.
+Kaggle Trendyol 2026 - Mükemmel Oranlı ve Sıfır Mükerrer Kayıtlı Veri Seti Üretici (BUG FIX VERSIYONU)
+Amaç: Statik ve dinamik negatifleri sorgu (term_id) bazında birleştirir.
+Her sorgu için pozitif sayısı kadar (K), tam R * K adet benzersiz negatif seçimi yapar.
+Böylece veri setinde tam olarak SIFIR duplicate oluşmasını garanti eder.
 """
 
 import os
 import sys
 import pandas as pd
 import numpy as np
+import random
 from tqdm import tqdm
 from collections import defaultdict
 
@@ -20,13 +21,16 @@ def get_paths():
     except ImportError:
         data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../data'))
         
+    processed_dir = os.path.join(data_dir, 'processed')
+    os.makedirs(processed_dir, exist_ok=True)
+        
     return {
         'train_round1': os.path.join(data_dir, 'train_round1_with_negatives.csv'),
         'ratio_1_3_raw': os.path.join(data_dir, 'train_final_ratio_1_3.csv'),
         'items': os.path.join(data_dir, 'items_preprocessed.csv'),
-        'out_1_1': os.path.join(data_dir, 'train_final_ratio_1_1.csv'),
-        'out_1_2': os.path.join(data_dir, 'train_final_ratio_1_2.csv'),
-        'out_1_3': os.path.join(data_dir, 'train_final_ratio_1_3.csv')
+        'out_1_1': os.path.join(processed_dir, 'train_final_ratio_1_1_clean.csv'),
+        'out_1_2': os.path.join(processed_dir, 'train_final_ratio_1_2_clean.csv'),
+        'out_1_3': os.path.join(processed_dir, 'train_final_ratio_1_3_clean.csv')
     }
 
 def main():
@@ -46,13 +50,16 @@ def main():
     product_dict = dict(zip(items_df['item_id'], items_df['product_text']))
     
     print("Statik ve Dinamik havuzlar birleştiriliyor...")
-    # İki veri setini birleştirip dev bir aday havuzu oluşturuyoruz
     pool_df = pd.concat([round1_df, ratio_1_3_df], ignore_index=True)
     
     print("Gerçek pozitifler ayrıştırılıyor...")
     pos_df = pool_df[pool_df['label'] == 1.0].drop_duplicates(subset=['term_id', 'item_id']).reset_index(drop=True)
     
-    # Hızlı arama için pozitif eşleşmeleri set haline getirelim (Zehirlenme Koruması)
+    # Sorgu bazlı pozitif ürünleri gruplayalım
+    query_positives = defaultdict(list)
+    for row in pos_df.itertuples():
+        query_positives[row.term_id].append((row.item_id, row.product_text, row.query))
+        
     positive_pairs = set(zip(pos_df['term_id'], pos_df['item_id']))
     
     print("Negatif adaylar temizleniyor...")
@@ -83,28 +90,31 @@ def main():
         print(f"\nOran 1:{ratio_n} için benzersiz negatif seçimi yapılıyor...")
         final_rows = []
         
-        # Her pozitif satır için seçim yapıyoruz
-        for row in tqdm(pos_df.itertuples(), total=len(pos_df), desc=f"Oran 1:{ratio_n}"):
-            qid = row.term_id
-            q_text = row.query
-            pos_iid = row.item_id
+        # Her benzersiz sorgu için seçim yapıyoruz (Mükerrerliği önleyen ana mantık)
+        for qid, pos_list in tqdm(query_positives.items(), desc=f"Oran 1:{ratio_n}"):
+            # 1. Pozitifleri ekle
+            q_text = ""
+            pos_iids = set()
+            for pos_iid, pos_text, q_txt in pos_list:
+                q_text = q_txt
+                pos_iids.add(pos_iid)
+                final_rows.append({
+                    'term_id': qid, 'item_id': pos_iid, 'query': q_text, 
+                    'product_text': pos_text, 'label': 1.0, 'type': 'positive'
+                })
+                
+            # 2. Bize gereken benzersiz negatif sayısı = (Sorgunun Pozitif Sayısı) * oran
+            needed = len(pos_list) * ratio_n
             
-            # Pozitif satırı ekle
-            final_rows.append({
-                'term_id': qid, 'item_id': pos_iid, 'query': q_text, 
-                'product_text': row.product_text, 'label': 1.0, 'type': 'positive'
-            })
-            
-            # Bu sorgunun benzersiz negatif adayları
+            # Bu sorgunun tüm benzersiz negatif adayları
             candidates = query_negatives.get(qid, [])
             
-            # Bize gereken negatif sayısı
-            needed = ratio_n
-            selected_negatives = candidates[:needed] # Sıralı olduğu için en zor olanlar otomatik seçilir
+            # Adaylardan gereken sayı kadarını al (zaten zorluk derecesine göre sıralı)
+            selected_negatives = candidates[:needed]
             
-            # Eğer elimizdeki kaliteli negatifler yetmediyse, kolay negatiflerle doldur (Padding)
+            # 3. Eğer kaliteli negatif sayısı yetmediyse, kolay negatiflerle doldur (Padding)
             if len(selected_negatives) < needed:
-                used_iids = {pos_iid} | {c[0] for c in selected_negatives}
+                used_iids = pos_iids | {c[0] for c in selected_negatives}
                 while len(selected_negatives) < needed:
                     rand_iid = random.choice(all_item_ids)
                     if rand_iid not in used_iids:
@@ -142,7 +152,7 @@ def main():
     df_1_3.to_csv(paths['out_1_3'], index=False)
     print(f"✓ Kaydedildi: {paths['out_1_3']}")
     
-    print("\nTÜM ORAN VERİ SETLERİ SIFIR MÜKERRER KAYITLA VE KUSURSUZ DENGEYLE YENİDEN ÜRETİLDİ!")
+    print("\nTÜM ORAN VERİ SETLERİ KUSURSUZ ŞEKİLDE SIFIR DUPLICATE İLE YENİDEN ÜRETİLDİ!")
 
 if __name__ == '__main__':
     main()
