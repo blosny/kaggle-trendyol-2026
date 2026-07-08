@@ -32,8 +32,8 @@ def get_paths():
         model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../models'))
         
     return {
-        'train_data': os.path.join(data_dir, 'train_final_ratio_1_3.csv'),
-        'model_save': os.path.join(model_dir, 'cross-encoder-e5-ratio-1-3')
+        'train_data': os.path.join(data_dir, 'processed', 'train_v3_perfect.csv'),
+        'model_save': os.path.join(model_dir, 'cross-encoder-v3')
     }
 
 def main():

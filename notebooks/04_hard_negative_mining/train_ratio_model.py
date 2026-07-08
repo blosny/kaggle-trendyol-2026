@@ -30,8 +30,8 @@ def get_paths(ratio):
         model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../models'))
         
     return {
-        'train_data': os.path.join(data_dir, f'train_final_ratio_1_{ratio}.csv'),
-        'model_save': os.path.join(model_dir, f'bi_encoder-e5-ratio-1-{ratio}')
+        'train_data': os.path.join(data_dir, 'processed', 'train_v3_perfect.csv'),
+        'model_save': os.path.join(model_dir, 'bi_encoder-e5-v3')
     }
 
 def main():

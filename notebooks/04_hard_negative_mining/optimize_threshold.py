@@ -25,7 +25,7 @@ def get_paths():
         model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../models'))
         
     return {
-        'val_split': os.path.join(data_dir, 'val_split.csv'),
+        'val_split': os.path.join(data_dir, 'processed', 'val_test_1_15_v2.csv'),
         'raw_scores': os.path.join(data_dir, 'submission_raw_scores.csv'),
         'model_path': os.path.join(model_dir, 'bi_encoder-e5-ratio-1-3'),
         'sub_out': os.path.join(data_dir, 'submission_e5_ratio_1_3_optimized.csv')
