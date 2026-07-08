@@ -19,8 +19,27 @@ import torch
 from sklearn.metrics import f1_score, precision_score, recall_score
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_VAL = ROOT / "data/processed/val_test_1_15_v2.csv"
-DEFAULT_OUT = ROOT / "data/processed/threshold_search_v3.json"
+
+
+def resolve_default_paths() -> tuple[Path, Path]:
+    script_file = str(Path(__file__).resolve())
+    repo_root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(repo_root / "scripts"))
+    try:
+        from colab_paths import get_data_dir, get_model_dir
+
+        data_dir = Path(get_data_dir(script_file))
+        model_dir = Path(get_model_dir(script_file))
+    except Exception:
+        data_dir = repo_root / "data"
+        model_dir = repo_root / "models"
+    return (
+        data_dir / "processed" / "val_test_1_15_v2.csv",
+        data_dir / "processed" / "threshold_search_v3.json",
+    )
+
+
+DEFAULT_VAL, DEFAULT_OUT = resolve_default_paths()
 
 
 def parse_args() -> argparse.Namespace:
@@ -28,7 +47,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--val-path", type=Path, default=DEFAULT_VAL)
     p.add_argument("--model-path", type=Path, required=True)
     p.add_argument("--model-type", choices=["cross_encoder", "bi_encoder"], default="cross_encoder")
-    p.add_argument("--batch-size", type=int, default=256)
+    p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--out", type=Path, default=DEFAULT_OUT)
     p.add_argument("--sample", type=int, default=0, help="0=tüm val; >0 hızlı tarama için örnek")
     return p.parse_args()
@@ -69,7 +88,7 @@ def main() -> None:
     if args.model_type == "cross_encoder":
         from sentence_transformers.cross_encoder import CrossEncoder
 
-        model = CrossEncoder(str(args.model_path), max_length=192, device=device)
+        model = CrossEncoder(str(args.model_path), max_length=128, device=device)
         scores = score_cross_encoder(model, val_df, args.batch_size)
     else:
         from sentence_transformers import SentenceTransformer
