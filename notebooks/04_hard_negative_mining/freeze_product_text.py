@@ -14,7 +14,7 @@ import numpy as np
 
 def get_paths():
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.abspath(os.path.join(script_dir, "../../.."))
+    repo_root = os.path.abspath(os.path.join(script_dir, "../.."))
     sys.path.insert(0, os.path.join(repo_root, "scripts"))
     from colab_paths import get_data_dir
 
