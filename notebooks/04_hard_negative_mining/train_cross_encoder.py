@@ -109,7 +109,6 @@ def main():
         output_path=paths["model_save"],
         show_progress_bar=True,
         use_amp=use_amp,
-        gradient_accumulation_steps=int(os.environ.get("GRAD_ACCUM", "1")),
     )
 
     print("Model kaydediliyor...")
