@@ -7,20 +7,20 @@ formatında vektörize birleştirme yaparak `items_preprocessed.csv` dosyasını
 
 import os
 import re
+import sys
 import time
 import pandas as pd
 import numpy as np
 
 def get_paths():
-    try:
-        from google.colab import drive
-        print("Google Colab ortamı tespit edildi. Drive mount ediliyor...")
-        drive.mount('/content/drive', force_remount=True)
-        data_dir = '/content/drive/MyDrive/kaggle-trendyol-2026/data'
-    except ImportError:
-        print("Yerel (Local) çalışma ortamı tespit edildi.")
-        data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../data'))
-        
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(script_dir, "../../.."))
+    sys.path.insert(0, os.path.join(repo_root, "scripts"))
+    from colab_paths import get_data_dir
+
+    data_dir = get_data_dir(__file__)
+    print(f"Data dizini: {data_dir}")
+
     return {
         'items': os.path.join(data_dir, 'items.csv'),
         'items_out': os.path.join(data_dir, 'items_preprocessed.csv')

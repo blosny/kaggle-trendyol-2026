@@ -14,14 +14,13 @@ from sklearn.metrics import f1_score, precision_score, recall_score
 
 
 def get_paths():
-    try:
-        from google.colab import drive
-        drive.mount("/content/drive", force_remount=True)
-        data_dir = "/content/drive/MyDrive/kaggle-trendyol-2026/data"
-        model_dir = "/content/drive/MyDrive/kaggle-trendyol-2026/models"
-    except ImportError:
-        data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../data"))
-        model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../models"))
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(script_dir, "../../.."))
+    sys.path.insert(0, os.path.join(repo_root, "scripts"))
+    from colab_paths import get_data_dir, get_model_dir
+
+    data_dir = get_data_dir(__file__)
+    model_dir = get_model_dir(__file__)
 
     return {
         "val_split": os.path.join(data_dir, "processed", "val_test_1_15_v2.csv"),

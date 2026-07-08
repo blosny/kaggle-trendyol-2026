@@ -22,15 +22,14 @@ from sentence_transformers import InputExample
 from torch.utils.data import DataLoader
 
 def get_paths():
-    try:
-        from google.colab import drive
-        drive.mount('/content/drive', force_remount=True)
-        data_dir = '/content/drive/MyDrive/kaggle-trendyol-2026/data'
-        model_dir = '/content/drive/MyDrive/kaggle-trendyol-2026/models'
-    except ImportError:
-        data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../data'))
-        model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../models'))
-        
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(script_dir, "../../.."))
+    sys.path.insert(0, os.path.join(repo_root, "scripts"))
+    from colab_paths import get_data_dir, get_model_dir
+
+    data_dir = get_data_dir(__file__)
+    model_dir = get_model_dir(__file__)
+
     return {
         'train_data': os.path.join(data_dir, 'processed', 'train_v3_perfect.csv'),
         'model_save': os.path.join(model_dir, 'cross-encoder-v3')
