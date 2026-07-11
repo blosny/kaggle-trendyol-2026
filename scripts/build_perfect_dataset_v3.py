@@ -54,12 +54,18 @@ def get_paths() -> dict[str, Path]:
     }
 
 
+def turkish_lower(text: str) -> str:
+    if not isinstance(text, str):
+        text = str(text)
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
+
 def normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", str(text).strip())
 
 
 def tokenize(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9çğıöşü]+", str(text).lower()))
+    return set(re.findall(r"[a-z0-9çğıöşü]+", turkish_lower(text)))
 
 
 def clean_product_text(text: str) -> str:
@@ -72,7 +78,7 @@ def clean_product_text(text: str) -> str:
 
 
 def token_overlap_ratio(query: str, product: str) -> float:
-    q = [t for t in re.findall(r"[a-z0-9çğıöşü]+", query.lower()) if len(t) >= 3]
+    q = [t for t in re.findall(r"[a-z0-9çğıöşü]+", turkish_lower(query)) if len(t) >= 3]
     if not q:
         return 0.0
     p = tokenize(product)
@@ -81,8 +87,8 @@ def token_overlap_ratio(query: str, product: str) -> float:
 
 def vectorized_fn_mask(neg_df: pd.DataFrame) -> pd.Series:
     """Vektörize false-negative filtresi."""
-    queries = neg_df["query"].astype(str).str.lower().str.strip()
-    products = neg_df["product_text"].astype(str).str.lower()
+    queries = neg_df["query"].astype(str).apply(turkish_lower).str.strip()
+    products = neg_df["product_text"].astype(str).apply(turkish_lower)
 
     contain = pd.Series(
         [len(q) >= 4 and q in p for q, p in zip(queries, products)],
@@ -267,7 +273,7 @@ def main() -> None:
     df = pd.read_csv(paths["source"])
     df["label"] = df["label"].astype(int)
 
-    train_terms, val_terms = split_terms(df["term_id"].unique())
+    train_terms, val_terms = split_terms(np.array(df["term_id"].unique()))
     print(f"Terms train={len(train_terms)} val={len(val_terms)}")
 
     item_text, all_item_ids = build_item_pool(df)
