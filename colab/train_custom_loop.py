@@ -25,8 +25,15 @@ from google.colab import drive
 drive.mount('/content/drive')
 
 import os
-DATA_DIR = '/content/drive/MyDrive/kaggle-trendyol-2026/data/etic/etic'
-OUTPUT_DIR = os.path.join(DATA_DIR, 'output')
+# Yeni temizlenmis veri seti yollari
+PROCESSED_DIR = '/content/drive/MyDrive/kaggle-trendyol-2026/data/processed'
+RAW_DIR = '/content/drive/MyDrive/kaggle-trendyol-2026/data/etic/etic'
+
+train_path = os.path.join(PROCESSED_DIR, 'train_v3_perfect_denoised.csv') # denoise yapmadiysaniz 'train_v3_perfect.csv' yapin
+val_path = os.path.join(PROCESSED_DIR, 'val_test_1_15_v2.csv')
+sub_path = os.path.join(RAW_DIR, 'submission_text.csv')
+
+OUTPUT_DIR = os.path.join(PROCESSED_DIR, 'output')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # Paket kontrolu
@@ -39,7 +46,6 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from sklearn.metrics import f1_score
-from sklearn.model_selection import GroupKFold
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -48,55 +54,59 @@ print(f"Device: {device}")
 if device.type == 'cuda':
     print(f"GPU: {torch.cuda.get_device_name(0)}")
 
+# Türkçe karakter küçültme yardımcı fonksiyonu
+def turkish_lower(text: str) -> str:
+    if not isinstance(text, str):
+        text = str(text)
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
 # ============================================================
 # 1. VERI YUKLEME
 # ============================================================
 print("\n--- ADIM 1: Veri Yukleniyor ---")
-train_path = os.path.join(DATA_DIR, 'train_v3_clean.csv')
-sub_path = os.path.join(DATA_DIR, 'submission_text.csv')
-
 if not os.path.exists(train_path):
-    raise FileNotFoundError(f"Train dosyasi bulunamadi: {train_path}")
+    # Denoised bulunamazsa normal olana gec
+    train_path_alt = os.path.join(PROCESSED_DIR, 'train_v3_perfect.csv')
+    if os.path.exists(train_path_alt):
+        print(f"[INFO] Denoised dosya bulunamadi, normal v3 perfect'e geciliyor: {train_path_alt}")
+        train_path = train_path_alt
+    else:
+        raise FileNotFoundError(f"Train dosyasi bulunamadi: {train_path}")
+        
+if not os.path.exists(val_path):
+    raise FileNotFoundError(f"Validation dosyasi bulunamadi: {val_path}")
 if not os.path.exists(sub_path):
     raise FileNotFoundError(f"Submission dosyasi bulunamadi: {sub_path}")
 
 train_df = pd.read_csv(train_path)
-print(f"Train seti: {len(train_df)} satir")
-print(f"Label dagilimi:\n{train_df['label'].value_counts()}")
-print(f"Type dagilimi:\n{train_df['type'].value_counts()}")
+val_df = pd.read_csv(val_path)
 
-# Label'lari binary'ye cevir (eger soft label varsa)
-if train_df['label'].nunique() > 2:
-    print("\nSoft label tespit edildi, binary'ye cevriliyor...")
-    train_df['label'] = (train_df['label'] >= 0.5).astype(int)
+print(f"Train seti: {len(train_df)} satir")
+print(f"Val seti (Sizintisiz): {len(val_df)} satir")
 
 # Ornekleme (hizli test icin)
 if SAMPLE_FRAC < 1.0:
     print(f"\nSAMPLE_FRAC={SAMPLE_FRAC} -> Ornekleme yapiliyor...")
-    unique_terms = train_df['term_id'].unique()
-    n_sample = int(len(unique_terms) * SAMPLE_FRAC)
+    
+    # Train ornekle
+    unique_train_terms = train_df['term_id'].unique()
+    n_train_sample = int(len(unique_train_terms) * SAMPLE_FRAC)
     np.random.seed(SEED)
-    sampled_terms = np.random.choice(unique_terms, size=n_sample, replace=False)
-    train_df = train_df[train_df['term_id'].isin(sampled_terms)].reset_index(drop=True)
-    print(f"Ornekleme sonrasi: {len(train_df)} satir, {len(sampled_terms)} sorgu")
+    sampled_train_terms = np.random.choice(unique_train_terms, size=n_train_sample, replace=False)
+    train_df = train_df[train_df['term_id'].isin(sampled_train_terms)].reset_index(drop=True)
+    
+    # Val ornekle
+    unique_val_terms = val_df['term_id'].unique()
+    n_val_sample = int(len(unique_val_terms) * SAMPLE_FRAC)
+    sampled_val_terms = np.random.choice(unique_val_terms, size=n_val_sample, replace=False)
+    val_df = val_df[val_df['term_id'].isin(sampled_val_terms)].reset_index(drop=True)
+    
+    print(f"Ornekleme sonrasi Train: {len(train_df)} satir | Val: {len(val_df)} satir")
 
 # ============================================================
-# 2. TERM_ID BAZLI TRAIN/VAL AYIRIMI (SIZINTISIZ)
+# 2. DATASET VE DATALOADER
 # ============================================================
-print("\n--- ADIM 2: Train/Val Ayirimi (term_id bazli, sizintisiz) ---")
-gkf = GroupKFold(n_splits=5)
-train_idx, val_idx = next(gkf.split(train_df, groups=train_df['term_id']))
-
-train_data = train_df.iloc[train_idx].reset_index(drop=True)
-val_data = train_df.iloc[val_idx].reset_index(drop=True)
-
-print(f"Train: {len(train_data)} satir ({train_data['label'].mean():.3f} pozitif oran)")
-print(f"Val:   {len(val_data)} satir ({val_data['label'].mean():.3f} pozitif oran)")
-
-# ============================================================
-# 3. DATASET VE DATALOADER
-# ============================================================
-print("\n--- ADIM 3: Tokenizer ve DataLoader Hazirlaniyor ---")
+print("\n--- ADIM 2: Tokenizer ve DataLoader Hazirlaniyor ---")
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
 
 class QueryProductDataset(Dataset):
@@ -109,9 +119,13 @@ class QueryProductDataset(Dataset):
         return len(self.queries)
 
     def __getitem__(self, idx):
+        # E5 modelinin bekledigi query: ve passage: formatini uyguluyoruz
+        q_text = f"query: {turkish_lower(self.queries[idx])}"
+        p_text = f"passage: {turkish_lower(self.products[idx])}"
+        
         encoding = tokenizer(
-            str(self.queries[idx]),
-            str(self.products[idx]),
+            q_text,
+            p_text,
             max_length=MAX_LEN,
             padding='max_length',
             truncation=True,
@@ -123,14 +137,14 @@ class QueryProductDataset(Dataset):
         return item
 
 train_dataset = QueryProductDataset(
-    train_data['query'].tolist(),
-    train_data['product_text'].tolist(),
-    train_data['label'].tolist()
+    train_df['query'].tolist(),
+    train_df['product_text'].tolist(),
+    train_df['label'].tolist()
 )
 val_dataset = QueryProductDataset(
-    val_data['query'].tolist(),
-    val_data['product_text'].tolist(),
-    val_data['label'].tolist()
+    val_df['query'].tolist(),
+    val_df['product_text'].tolist(),
+    val_df['label'].tolist()
 )
 
 train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, num_workers=2)

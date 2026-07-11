@@ -32,6 +32,12 @@ warnings.filterwarnings('ignore')
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 print(f"Device: {device}")
 
+# Turkish lower casing helper
+def turkish_lower(text: str) -> str:
+    if not isinstance(text, str):
+        text = str(text)
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
 # ============================================================
 # 1. MODELI YUKLE
 # ============================================================
@@ -54,9 +60,13 @@ class QueryProductDataset(Dataset):
         return len(self.queries)
 
     def __getitem__(self, idx):
+        # E5 modelinin bekledigi query: ve passage: formatini uyguluyoruz
+        q_text = f"query: {turkish_lower(self.queries[idx])}"
+        p_text = f"passage: {turkish_lower(self.products[idx])}"
+        
         encoding = tokenizer(
-            str(self.queries[idx]),
-            str(self.products[idx]),
+            q_text,
+            p_text,
             max_length=MAX_LEN,
             padding='max_length',
             truncation=True,

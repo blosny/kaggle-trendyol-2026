@@ -18,12 +18,15 @@ LR = 2e-5
 from google.colab import drive
 drive.mount('/content/drive')
 
-import os
 # GUNCEL DRIVE YOLUMUZ VE YENI CIKTI KLASORU
-DATA_DIR = '/content/drive/MyDrive/kaggle-trendyol-2026/data/etic/etic'
-TRAIN_PATH = os.path.join(DATA_DIR, 'train_v3_clean.csv')
-SUB_PATH = os.path.join(DATA_DIR, 'submission_text.csv')
-OUTPUT_DIR = os.path.join(DATA_DIR, 'output_rumeysa')
+PROCESSED_DIR = '/content/drive/MyDrive/kaggle-trendyol-2026/data/processed'
+RAW_DIR = '/content/drive/MyDrive/kaggle-trendyol-2026/data/etic/etic'
+
+TRAIN_PATH = os.path.join(PROCESSED_DIR, 'train_v3_perfect_denoised.csv') # denoise yapmadiysaniz 'train_v3_perfect.csv' yapin
+VAL_PATH = os.path.join(PROCESSED_DIR, 'val_test_1_15_v2.csv')
+SUB_PATH = os.path.join(RAW_DIR, 'submission_text.csv')
+
+OUTPUT_DIR = os.path.join(PROCESSED_DIR, 'output_trainer')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 CHECKPOINT_DIR = os.path.join(OUTPUT_DIR, 'checkpoints')
 
@@ -38,7 +41,6 @@ from torch.utils.data import Dataset
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from transformers import TrainingArguments, Trainer
 from sklearn.metrics import f1_score
-from sklearn.model_selection import GroupKFold
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -46,23 +48,48 @@ print(f"Device: {'cuda' if torch.cuda.is_available() else 'cpu'}")
 if torch.cuda.is_available():
     print(f"GPU: {torch.cuda.get_device_name(0)}")
 
+# Türkçe karakter küçültme yardımcı fonksiyonu
+def turkish_lower(text: str) -> str:
+    if not isinstance(text, str):
+        text = str(text)
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
 # ============================================================
 # 1. VERI YUKLEME VE TRAIN/VAL AYIRIMI
 # ============================================================
 print("\n--- ADIM 1: Veri Yukleniyor ---")
+if not os.path.exists(TRAIN_PATH):
+    # Denoised yoksa normal perfect'e gec
+    train_path_alt = os.path.join(PROCESSED_DIR, 'train_v3_perfect.csv')
+    if os.path.exists(train_path_alt):
+        print(f"[INFO] Denoised dosya bulunamadi, normal v3 perfect'e geciliyor: {train_path_alt}")
+        TRAIN_PATH = train_path_alt
+    else:
+        raise FileNotFoundError(f"Train dosyasi bulunamadi: {TRAIN_PATH}")
+        
+if not os.path.exists(VAL_PATH):
+    raise FileNotFoundError(f"Validation dosyasi bulunamadi: {VAL_PATH}")
+
 train_df = pd.read_csv(TRAIN_PATH)
+val_df = pd.read_csv(VAL_PATH)
+
 if SAMPLE_FRAC < 1.0:
     print(f"Ornekleme yapiliyor... (%{int(SAMPLE_FRAC*100)})")
-    unique_terms = train_df['term_id'].unique()
-    sampled_terms = np.random.choice(unique_terms, size=int(len(unique_terms)*SAMPLE_FRAC), replace=False)
-    train_df = train_df[train_df['term_id'].isin(sampled_terms)].reset_index(drop=True)
+    
+    # Train ornekle
+    unique_train_terms = train_df['term_id'].unique()
+    n_train_sample = int(len(unique_train_terms) * SAMPLE_FRAC)
+    np.random.seed(SEED)
+    sampled_train_terms = np.random.choice(unique_train_terms, size=n_train_sample, replace=False)
+    train_df = train_df[train_df['term_id'].isin(sampled_train_terms)].reset_index(drop=True)
+    
+    # Val ornekle
+    unique_val_terms = val_df['term_id'].unique()
+    n_val_sample = int(len(unique_val_terms) * SAMPLE_FRAC)
+    sampled_val_terms = np.random.choice(unique_val_terms, size=n_val_sample, replace=False)
+    val_df = val_df[val_df['term_id'].isin(sampled_val_terms)].reset_index(drop=True)
 
-gkf = GroupKFold(n_splits=5)
-train_idx, val_idx = next(gkf.split(train_df, groups=train_df['term_id']))
-train_data = train_df.iloc[train_idx].reset_index(drop=True)
-val_data = train_df.iloc[val_idx].reset_index(drop=True)
-
-print(f"Train: {len(train_data)} satir | Val: {len(val_data)} satir")
+print(f"Train: {len(train_df)} satir | Val: {len(val_df)} satir")
 
 # ============================================================
 # 2. DATASET VE TOKENIZER
@@ -79,9 +106,13 @@ class QueryProductDataset(Dataset):
         return len(self.queries)
 
     def __getitem__(self, idx):
+        # E5 modelinin bekledigi query: ve passage: formatini uyguluyoruz
+        q_text = f"query: {turkish_lower(self.queries[idx])}"
+        p_text = f"passage: {turkish_lower(self.products[idx])}"
+        
         encoding = tokenizer(
-            str(self.queries[idx]),
-            str(self.products[idx]),
+            q_text,
+            p_text,
             max_length=MAX_LEN,
             padding='max_length',
             truncation=True,
@@ -92,8 +123,8 @@ class QueryProductDataset(Dataset):
             item['labels'] = torch.tensor(self.labels[idx], dtype=torch.long)
         return item
 
-train_ds = QueryProductDataset(train_data)
-val_ds = QueryProductDataset(val_data)
+train_ds = QueryProductDataset(train_df)
+val_ds = QueryProductDataset(val_df)
 
 # ============================================================
 # 3. MODEL EGITIMI (TRAINER API)
@@ -154,7 +185,7 @@ trainer.train(resume_from_checkpoint=resume)
 print("\n--- ADIM 3: Esik Optimizasyonu ---")
 pred_output = trainer.predict(val_ds)
 probs = torch.softmax(torch.tensor(pred_output.predictions), dim=1)[:, 1].numpy()
-val_labels = val_data['label'].values
+val_labels = val_df['label'].values
 
 best_thr, best_f1 = 0.5, 0
 for thr in np.arange(0.05, 0.96, 0.05):
